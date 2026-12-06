@@ -31,20 +31,27 @@
  * MIT Licensed as described in the file LICENSE
  */
 
-#include <esp_idf_lib_helpers.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_log.h>
 #include "ds3502.h"
 
-#define I2C_FREQ_HZ 400000 // 400kHz
+static const char *TAG = "ds3502";
+
+#define I2C_FREQ_HZ 400000 // the datasheet limit of the chip
 
 #define REG_WR_IVR 0x00
 #define REG_CR     0x02
 
-#define MODE_WR_IVR 0x00
-#define MODE_WR     0x80
+// The MODE bit of the control register selects what a write to 00h touches:
+// 1 - the wiper register only, 0 - both the wiper register and the EEPROM.
+// The control register powers up as 00h, that is MODE = 0.
+#define CR_MODE_WR_ONLY 0x80
+#define CR_MODE_WR_IVR  0x00
 
-#define IVR_SET_DELAY 100
+// The EEPROM cycle starts at the STOP condition and takes 20 ms at most, and
+// the chip does not acknowledge its address while the cycle is in progress.
+#define EEPROM_WRITE_MS 25
 
 #define CHECK_ARG(VAL) do { if (!(VAL)) return ESP_ERR_INVALID_ARG; } while (0)
 
@@ -56,9 +63,7 @@ esp_err_t ds3502_init_desc(i2c_dev_t *dev, uint8_t addr, i2c_port_t port, gpio_n
     dev->addr = addr;
     dev->cfg.sda_io_num = sda_gpio;
     dev->cfg.scl_io_num = scl_gpio;
-#if HELPER_TARGET_IS_ESP32
     dev->cfg.master.clk_speed = I2C_FREQ_HZ;
-#endif
 
     return i2c_dev_create_mutex(dev);
 }
@@ -74,8 +79,10 @@ esp_err_t ds3502_init(i2c_dev_t *dev)
 {
     CHECK_ARG(dev);
 
-    // MODE1 by default (only write to SRAM)
-    uint8_t mode = MODE_WR;
+    // The chip powers up in MODE = 0, where a write to 00h goes to the EEPROM
+    // as well. Switch it to MODE = 1, so ds3502_set() without saving stays in
+    // the SRAM and does not wear the EEPROM out.
+    uint8_t mode = CR_MODE_WR_ONLY;
     I2C_DEV_TAKE_MUTEX(dev);
     I2C_DEV_CHECK(dev, i2c_dev_write_reg(dev, REG_CR, &mode, 1));
     I2C_DEV_GIVE_MUTEX(dev);
@@ -98,23 +105,38 @@ esp_err_t ds3502_set(i2c_dev_t *dev, uint8_t pos, bool save)
 {
     CHECK_ARG(dev && pos <= DS3502_MAX);
 
+    esp_err_t err = ESP_OK;
+
     I2C_DEV_TAKE_MUTEX(dev);
     if (save)
     {
-        // Set mode to MODE0 (write both SRAM and NVS)
-        uint8_t mode = MODE_WR_IVR;
-        I2C_DEV_CHECK(dev, i2c_dev_write_reg(dev, REG_CR, &mode, 1));
+        // MODE = 0 makes the following write update the EEPROM too
+        uint8_t mode = CR_MODE_WR_IVR;
+        err = i2c_dev_write_reg(dev, REG_CR, &mode, 1);
+        if (err)
+            goto quit;
     }
-    I2C_DEV_CHECK(dev, i2c_dev_write_reg(dev, REG_WR_IVR, &pos, 1));
+
+    err = i2c_dev_write_reg(dev, REG_WR_IVR, &pos, 1);
+
     if (save)
     {
-        // NVS writing delay
-        vTaskDelay(pdMS_TO_TICKS(IVR_SET_DELAY));
-        // Set device back to MODE0
-        uint8_t mode = MODE_WR;
-        I2C_DEV_CHECK(dev, i2c_dev_write_reg(dev, REG_CR, &mode, 1));
+        if (!err)
+            vTaskDelay(pdMS_TO_TICKS(EEPROM_WRITE_MS));
+
+        // Return to the SRAM-only mode even when the write failed: leaving the
+        // chip in MODE = 0 would make the next ds3502_set() without saving
+        // write the EEPROM on every call.
+        uint8_t mode = CR_MODE_WR_ONLY;
+        esp_err_t restore = i2c_dev_write_reg(dev, REG_CR, &mode, 1);
+        if (restore)
+            ESP_LOGE(TAG, "Could not restore the SRAM-only mode: %s", esp_err_to_name(restore));
+        if (!err)
+            err = restore;
     }
+
+quit:
     I2C_DEV_GIVE_MUTEX(dev);
 
-    return ESP_OK;
+    return err;
 }
