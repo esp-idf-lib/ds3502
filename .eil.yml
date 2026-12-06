@@ -1,14 +1,13 @@
 ---
 name: ds3502
 description: Driver for nonvolatile digital potentiometer DS3502
-version: 1.0.8
+version: 1.0.9
 groups:
   - misc
 code_owners:
   - UncleRus
 depends:
   - i2cdev
-  - esp_idf_lib_helpers
 thread_safe: yes
 license: MIT
 copyrights:

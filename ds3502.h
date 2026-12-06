@@ -43,13 +43,16 @@
 extern "C" {
 #endif
 
-#define DS3502_ADDR_0 0x28
-#define DS3502_ADDR_1 0x29
-#define DS3502_ADDR_2 0x2a
-#define DS3502_ADDR_3 0x2b
+#define DS3502_ADDR_0 0x28 //!< A1 = 0, A0 = 0
+#define DS3502_ADDR_1 0x29 //!< A1 = 0, A0 = 1
+#define DS3502_ADDR_2 0x2a //!< A1 = 1, A0 = 0
+#define DS3502_ADDR_3 0x2b //!< A1 = 1, A0 = 1
 
 /**
  * Maximal wiper position value
+ *
+ * The potentiometer has 127 resistors between RH and RL, so the resistance
+ * between RW and RL is `pos / 127 * 10 kOhm`.
  */
 #define DS3502_MAX 0x7f
 
@@ -76,6 +79,11 @@ esp_err_t ds3502_free_desc(i2c_dev_t *dev);
 /**
  * @brief Initialize device
  *
+ * The chip powers up with the MODE bit cleared, and in that state a write to
+ * the wiper register also programs the EEPROM. This function sets MODE, so
+ * that ds3502_set() without `save` touches the SRAM only. Call it before the
+ * first ds3502_set(), otherwise every write costs an EEPROM cycle and 20 ms.
+ *
  * @param dev Device descriptor
  * @return `ESP_OK` on success
  */
@@ -84,8 +92,11 @@ esp_err_t ds3502_init(i2c_dev_t *dev);
 /**
  * @brief Get wiper position
  *
+ * Reads the wiper register, which always holds the current position,
+ * whichever mode has been selected.
+ *
  * @param dev Device descriptor
- * @param[out] pos Position, `0..DS3502_MAX_WIPER`
+ * @param[out] pos Position, `0..DS3502_MAX`
  * @return `ESP_OK` on success
  */
 esp_err_t ds3502_get(i2c_dev_t *dev, uint8_t *pos);
@@ -93,8 +104,13 @@ esp_err_t ds3502_get(i2c_dev_t *dev, uint8_t *pos);
 /**
  * @brief Set wiper position
  *
+ * With `save` set the position is written to the EEPROM as well, so it
+ * survives a power cycle and becomes the new initial value. The write blocks
+ * for the EEPROM cycle, about 20 ms. The EEPROM is rated for 50 000 writes at
+ * +70 °C and 200 000 at +25 °C, so do not save on every change.
+ *
  * @param dev Device descriptor
- * @param pos Wiper position, `0..DS3502_MAX_WIPER`
+ * @param pos Wiper position, `0..DS3502_MAX`
  * @param save Save position to nonvolatile memory
  * @return `ESP_OK` on success
  */
